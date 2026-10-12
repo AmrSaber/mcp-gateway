@@ -85,7 +85,7 @@ Each server has operational **settings** at the top level and a nested **`server
 | Field | Required | Default | Meaning |
 |-------|----------|---------|---------|
 | `description` | yes | — | shown in `servers list`, plugin injection, and search |
-| `spawn` | no | `eager` | `eager` (connect in the background at launch) or `lazy` (connect on first use). Either way the gateway starts serving immediately. |
+| `spawn` | no | `lazy` | `eager` (connect in the background at launch) or `lazy` (connect on first use). Either way the gateway starts serving immediately. |
 | `timeout` | no | `30s` | connect timeout: Go duration (`1h30m12s`) or a bare number of seconds |
 | `enabled` | no | `true` | `false` skips the server entirely |
 | `server` | yes | — | the transport (see below) |

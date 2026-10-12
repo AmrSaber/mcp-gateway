@@ -80,7 +80,7 @@ func (manager *Manager) Start() error {
 	var errs []error
 
 	for name, srv := range manager.config.Servers {
-		if !srv.isEnabled() || srv.Spawn == spawnLazy {
+		if !srv.isEnabled() || srv.Spawn != spawnEager {
 			continue
 		}
 
