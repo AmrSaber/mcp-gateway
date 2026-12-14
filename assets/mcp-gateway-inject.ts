@@ -13,13 +13,10 @@ const INJECT_ENABLED = !["false", "0", "no"].includes(
 
 const BLOCK_OPEN = "<mcp-gateway-servers>";
 const BLOCK_CLOSE = "</mcp-gateway-servers>";
-// Instructions go into context every turn, so each server's are capped.
-const MAX_INSTRUCTIONS_CHARS = 2048;
 const SYSTEM_PRIMER = [
   "mcp-gateway is a single gateway that fronts many MCP servers. Their tools are not loaded into your",
   "context up front — you reach them on demand through the gateway.",
   `The servers available behind the gateway are injected each turn in a \`${BLOCK_OPEN}\` block (name: description).`,
-  "A server that has been used before may list its own usage instructions, indented under its line.",
   "Servers expose tools, resources (readable data), resource templates and prompts. To use any of them:",
   "1. `mcp_search` with a list of keywords (not a sentence) to discover items of every kind (filter with `kind`).",
   "   Results are ranked primarily by HOW MANY of your keywords match, then by where they matched (name > description > schema).",
@@ -42,21 +39,10 @@ async function renderServers(): Promise<string> {
 
     const lines = servers
       .filter((server: { name?: unknown }) => typeof server.name === "string")
-      .flatMap(
-        (server: { name: string; description?: unknown; instructions?: unknown }) => {
-          const head =
-            typeof server.description === "string"
-              ? `- ${server.name}: ${server.description}`
-              : `- ${server.name}`;
-          if (typeof server.instructions !== "string" || !server.instructions.trim()) {
-            return [head];
-          }
-          let text = server.instructions.trim();
-          if (text.length > MAX_INSTRUCTIONS_CHARS) {
-            text = `${text.slice(0, MAX_INSTRUCTIONS_CHARS)}… [truncated]`;
-          }
-          return [head, ...text.split("\n").map((line) => `    ${line}`)];
-        },
+      .map((server: { name: string; description?: unknown }) =>
+        typeof server.description === "string"
+          ? `- ${server.name}: ${server.description}`
+          : `- ${server.name}`,
       );
     return lines.length ? [BLOCK_OPEN, ...lines, BLOCK_CLOSE].join("\n") : "";
   } catch {

@@ -29,12 +29,7 @@ func newServersListCmd() *cobra.Command {
 				return fmt.Errorf("loading config: %w", err)
 			}
 
-			manager := proxy.NewManager(config)
-			// Without a cache dir the list is simply shown without instructions.
-			if cache, err := proxy.NewInstructionsCache(); err == nil {
-				manager.SetInstructionsCache(cache)
-			}
-			servers := manager.Servers()
+			servers := proxy.NewManager(config).Servers()
 
 			var rendered []byte
 			if output == "json" {

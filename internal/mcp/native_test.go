@@ -26,7 +26,6 @@ func TestMain(m *testing.M) {
 
 func runFixture() {
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "0"}, &mcp.ServerOptions{
-		Instructions:       "fixture instructions",
 		SubscribeHandler:   func(context.Context, *mcp.SubscribeRequest) error { return nil },
 		UnsubscribeHandler: func(context.Context, *mcp.UnsubscribeRequest) error { return nil },
 		CompletionHandler: func(_ context.Context, req *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
@@ -310,16 +309,4 @@ func TestSubscribeHandlerRejectsForeignURI(t *testing.T) {
 	if err := n.subscribe(context.Background(), req); err == nil {
 		t.Error("expected an error for an unknown server")
 	}
-}
-
-// Connecting a server records the instructions it sends.
-func TestConnectRecordsInstructions(t *testing.T) {
-	cache := proxy.NewInstructionsCacheIn(t.TempDir())
-	h := newHost(t)
-	h.manager.SetInstructionsCache(cache)
-
-	if _, err := h.session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "mcp-gateway://fx/file:///a"}); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "recorded instructions", func() bool { return cache.Load()["fx"] == "fixture instructions" })
 }

@@ -32,11 +32,6 @@ func runAgentMCP(cmd *cobra.Command, _ []string) error {
 	}
 
 	manager := proxy.NewManager(config)
-	if cache, err := proxy.NewInstructionsCache(); err != nil {
-		log.Printf("instructions cache disabled: %v", err)
-	} else {
-		manager.SetInstructionsCache(cache)
-	}
 	// Built before Start: it registers the hooks that mirror connecting servers.
 	server := mcptools.NewServer(manager)
 	// Connect eager servers in the background so the gateway answers MCP
