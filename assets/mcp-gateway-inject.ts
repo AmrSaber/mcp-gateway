@@ -17,6 +17,8 @@ const SYSTEM_PRIMER = [
   "mcp-gateway is a single gateway that fronts many MCP servers. Their tools are not loaded into your",
   "context up front — you reach them on demand through the gateway.",
   `The servers available behind the gateway are injected each turn in a \`${BLOCK_OPEN}\` block (name: description).`,
+  "Before you first use a server, call `mcp_instructions` with its name: it returns that server's usage instructions",
+  "(and connects the server if needed). Do this once per server, before searching it or calling its tools.",
   "Servers expose tools, resources (readable data), resource templates and prompts. To use any of them:",
   "1. `mcp_search` with a list of keywords (not a sentence) to discover items of every kind (filter with `kind`).",
   "   Results are ranked primarily by HOW MANY of your keywords match, then by where they matched (name > description > schema).",

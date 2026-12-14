@@ -26,6 +26,7 @@ func TestMain(m *testing.M) {
 
 func runFixture() {
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "0"}, &mcp.ServerOptions{
+		Instructions:       "fixture instructions",
 		SubscribeHandler:   func(context.Context, *mcp.SubscribeRequest) error { return nil },
 		UnsubscribeHandler: func(context.Context, *mcp.UnsubscribeRequest) error { return nil },
 		CompletionHandler: func(_ context.Context, req *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
@@ -307,6 +308,27 @@ func TestSubscribeHandlerRejectsForeignURI(t *testing.T) {
 	}
 	req.Params.URI = "mcp-gateway://nope/file:///a"
 	if err := n.subscribe(context.Background(), req); err == nil {
+		t.Error("expected an error for an unknown server")
+	}
+}
+
+// mcp_instructions connects a lazy server and returns what it sent.
+func TestInstructionsToolConnectsServer(t *testing.T) {
+	h := newHost(t)
+
+	res, err := h.session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "mcp_instructions",
+		Arguments: map[string]any{"server": "fx"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Content[0].(*mcp.TextContent).Text; got != "fixture instructions" {
+		t.Errorf("instructions = %q", got)
+	}
+
+	res, err = h.session.CallTool(context.Background(), &mcp.CallToolParams{Name: "mcp_instructions", Arguments: map[string]any{"server": "nope"}})
+	if err == nil && !res.IsError {
 		t.Error("expected an error for an unknown server")
 	}
 }

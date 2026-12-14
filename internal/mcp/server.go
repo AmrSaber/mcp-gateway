@@ -1,4 +1,4 @@
-// Package mcp wires the mcp-gateway proxy onto an MCP server: four meta-tools
+// Package mcp wires the mcp-gateway proxy onto an MCP server: five meta-tools
 // for discovering and calling tools, plus native resources, prompts and
 // subscriptions mirrored from the fronted servers (see native.go). These are
 // thin controllers over the proxy.Manager service.
@@ -29,6 +29,7 @@ func NewServer(manager *proxy.Manager) *mcp.Server {
 	n.server = server
 
 	mcp.AddTool(server, serversTool(), serversHandler(manager))
+	mcp.AddTool(server, instructionsTool(), instructionsHandler(manager))
 	mcp.AddTool(server, searchTool(), searchHandler(manager))
 	mcp.AddTool(server, describeTool(), describeHandler(manager))
 	mcp.AddTool(server, callTool(), callHandler(manager))

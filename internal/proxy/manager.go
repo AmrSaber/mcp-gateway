@@ -55,6 +55,9 @@ type Downstream struct {
 	templates []*mcp.ResourceTemplate
 	prompts   []*mcp.Prompt
 
+	// instructions is what the server sent about itself on connect.
+	instructions string
+
 	// canSubscribe is whether the server supports resource subscriptions.
 	canSubscribe bool
 
@@ -557,6 +560,9 @@ func load(ctx context.Context, name string, session *mcp.ClientSession) (*Downst
 	}
 
 	down := &Downstream{name: name, session: session, tools: tools, done: make(chan struct{})}
+	if init := session.InitializeResult(); init != nil {
+		down.instructions = init.Instructions
+	}
 	go func() {
 		_ = session.Wait()
 		close(down.done)
@@ -708,6 +714,17 @@ func (manager *Manager) GetPrompt(ctx context.Context, server string, params *mc
 	}
 
 	return down.session.GetPrompt(ctx, params)
+}
+
+// Instructions returns the usage instructions a server sent on connect, which
+// may be empty. It connects the server if needed.
+func (manager *Manager) Instructions(server string) (string, error) {
+	down, err := manager.ensure(server)
+	if err != nil {
+		return "", err
+	}
+
+	return down.instructions, nil
 }
 
 // Complete asks a downstream server to complete a prompt or resource template

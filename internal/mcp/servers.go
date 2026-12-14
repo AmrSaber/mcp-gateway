@@ -17,7 +17,7 @@ func serversTool() *mcp.Tool {
 	return &mcp.Tool{
 		Name: "mcp_servers",
 		Description: "List the MCP servers fronted by the gateway, one `name: description` per line. " +
-			"Use this to discover what's available, then mcp_search to find tools on them. " +
+			"Use this to discover what's available, then mcp_instructions for a server you are about to use, then mcp_search to find tools on it. " +
 			"Only needed when the server list has not already been injected into your context.",
 	}
 }
