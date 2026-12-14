@@ -29,7 +29,9 @@ These are exposed natively, so the host uses its own resource and prompt feature
 - **Completion.** Argument completion for prompts (`<server>__<prompt>`) and resource templates is forwarded to the owning server.
 - **Elicitation.** When a fronted server needs input from the user during a tool call, resource read or prompt, the gateway passes the request on to the host, so the host's own form UI answers it. Sampling and roots are not passed on.
 
-The gateway speaks MCP protocol 2026-07-28 and falls back to earlier versions, both towards the host and towards each fronted server. Under 2026-07-28 there is no `ping`, so the gateway detects a dead fronted server from its closed connection. Subscriptions use `subscriptions/listen` streams on that version and `resources/subscribe` on older ones.
+The gateway speaks MCP protocol 2026-07-28 and falls back to earlier versions, both towards the host and towards each fronted server. Under 2026-07-28 there is no `ping`, so the gateway detects a dead fronted server from its closed connection. Subscriptions use `subscriptions/listen` streams on that version and `resources/subscribe` on older ones. A rejected subscription (a non-gateway URI, an unknown server, or a server without subscription support) is returned as a JSON-RPC error on that stream.
+
+The MCP Events extension (`events/*`) is not supported yet: go-sdk has no API for custom notifications, which Events needs to deliver occurrences.
 
 Server names may only contain letters, digits, `.`, `_` and `-`, because they appear in resource URIs.
 

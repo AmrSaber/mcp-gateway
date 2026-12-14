@@ -295,3 +295,18 @@ func TestCompletionForwarded(t *testing.T) {
 		t.Fatalf("prompt completion = %+v, %v", res, err)
 	}
 }
+
+// On 2026-07-28 the host opens a subscriptions/listen stream and the rejection
+// is the JSON-RPC error on that stream. The Go client discards it (it only
+// fires the request), so the handler is checked directly.
+func TestSubscribeHandlerRejectsForeignURI(t *testing.T) {
+	n := newNative(proxy.NewManager(&proxy.Config{}))
+	req := &mcp.SubscribeRequest{Params: &mcp.SubscribeParams{URI: "file:///a"}}
+	if err := n.subscribe(context.Background(), req); err == nil {
+		t.Error("expected an error for a non-gateway URI")
+	}
+	req.Params.URI = "mcp-gateway://nope/file:///a"
+	if err := n.subscribe(context.Background(), req); err == nil {
+		t.Error("expected an error for an unknown server")
+	}
+}
