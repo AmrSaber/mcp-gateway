@@ -26,8 +26,15 @@ func callTool() *mcp.Tool {
 }
 
 func callHandler(manager *proxy.Manager) func(context.Context, *mcp.CallToolRequest, CallArgs) (*mcp.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, args CallArgs) (*mcp.CallToolResult, any, error) {
-		result, err := manager.Call(ctx, args.Server, args.Tool, args.Args)
+	return func(ctx context.Context, req *mcp.CallToolRequest, args CallArgs) (*mcp.CallToolResult, any, error) {
+		// Input responses and state belong to the downstream's own multi round-trip
+		// exchange (for example an elicitation answered by the host): pass them on.
+		result, err := manager.Call(ctx, args.Server, &mcp.CallToolParams{
+			Name:           args.Tool,
+			Arguments:      args.Args,
+			InputResponses: req.Params.InputResponses,
+			RequestState:   req.Params.RequestState,
+		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("calling tool: %w", err)
 		}

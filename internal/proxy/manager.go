@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/singleflight"
@@ -56,8 +55,12 @@ type Downstream struct {
 	templates []*mcp.ResourceTemplate
 	prompts   []*mcp.Prompt
 
-	// canSubscribe is whether the server supports resources/subscribe.
+	// canSubscribe is whether the server supports resource subscriptions.
 	canSubscribe bool
+
+	// done closes when the connection ends (for example the subprocess exits).
+	// Liveness can't use ping: protocol 2026-07-28 removed it.
+	done chan struct{}
 }
 
 // Catalog is what a connected server exposes beyond tools. The gateway
@@ -406,24 +409,17 @@ func (manager *Manager) Describe(_ context.Context, server string, kind Kind, id
 	return nil, fmt.Errorf("%s %q not found on server %q", kind, id, server)
 }
 
-// Call invokes a downstream tool and returns its raw result. The request ctx
-// drives the tool call itself but not connecting — subprocess lifetime is the
-// manager's.
-func (manager *Manager) Call(ctx context.Context, server, tool string, args any) (*mcp.CallToolResult, error) {
+// Call invokes a downstream tool and returns its raw result, which may ask for
+// more input (multi round-trip). The request ctx drives the tool call itself but
+// not connecting — subprocess lifetime is the manager's.
+func (manager *Manager) Call(ctx context.Context, server string, params *mcp.CallToolParams) (*mcp.CallToolResult, error) {
 	down, err := manager.ensure(server)
 	if err != nil {
 		return nil, err
 	}
 
-	return down.session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      tool,
-		Arguments: args,
-	})
+	return down.session.CallTool(ctx, params)
 }
-
-// livenessTimeout bounds the readiness ping ensure sends before reusing a
-// cached downstream. Short: it's a local stdio round-trip.
-const livenessTimeout = 2 * time.Second
 
 // ensure returns a live connected downstream, connecting it on first use and
 // reconnecting it if the cached subprocess has died. Safe to call repeatedly and
@@ -487,18 +483,20 @@ func (manager *Manager) ensure(name string) (*Downstream, error) {
 	return res.(*Downstream), nil
 }
 
-// sessionAlive reports whether a cached downstream's subprocess is still
-// responsive. A nil session is a test stub and counts as alive. It's a var so
-// tests can simulate a dead subprocess.
+// sessionAlive reports whether a cached downstream's connection is still open.
+// A nil session is a test stub and counts as alive. It's a var so tests can
+// simulate a dead subprocess.
 var sessionAlive = func(down *Downstream) bool {
 	if down.session == nil {
 		return true
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), livenessTimeout)
-	defer cancel()
-
-	return down.session.Ping(ctx, nil) == nil
+	select {
+	case <-down.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // connect performs the MCP handshake and lists tools, resources, templates and
@@ -517,6 +515,15 @@ var connect = func(name string, srv ServerConfig, hooks connHooks) (*Downstream,
 	defer cancel()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "mcp-gateway", Version: "0.1.0"}, &mcp.ClientOptions{
+		// Input requests (elicitation) from a downstream server are passed on to
+		// the host instead of being answered here, so the host's own UI handles them.
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+		// Only elicitation can be passed on: it is the one input request hosts like
+		// opencode support. Declaring sampling or roots would make servers rely on
+		// features the host may lack.
+		Capabilities: &mcp.ClientCapabilities{
+			Elicitation: &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}, URL: &mcp.URLElicitationCapabilities{}},
+		},
 		ToolListChangedHandler:     func(context.Context, *mcp.ToolListChangedRequest) { hooks.listChanged() },
 		PromptListChangedHandler:   func(context.Context, *mcp.PromptListChangedRequest) { hooks.listChanged() },
 		ResourceListChangedHandler: func(context.Context, *mcp.ResourceListChangedRequest) { hooks.listChanged() },
@@ -549,7 +556,11 @@ func load(ctx context.Context, name string, session *mcp.ClientSession) (*Downst
 		return nil, fmt.Errorf("listing tools for %q: %w", name, err)
 	}
 
-	down := &Downstream{name: name, session: session, tools: tools}
+	down := &Downstream{name: name, session: session, tools: tools, done: make(chan struct{})}
+	go func() {
+		_ = session.Wait()
+		close(down.done)
+	}()
 
 	var caps mcp.ServerCapabilities
 	if init := session.InitializeResult(); init != nil && init.Capabilities != nil {
@@ -677,26 +688,37 @@ func (manager *Manager) refresh(name string) {
 	}
 }
 
-// ReadResource reads a downstream resource by URI, connecting the server if
-// needed. Templates are expanded by the caller; the downstream server validates
-// the resulting URI.
-func (manager *Manager) ReadResource(ctx context.Context, server, uri string) (*mcp.ReadResourceResult, error) {
+// ReadResource reads a downstream resource, connecting the server if needed.
+// Templates are expanded by the caller; the downstream server validates the
+// resulting URI.
+func (manager *Manager) ReadResource(ctx context.Context, server string, params *mcp.ReadResourceParams) (*mcp.ReadResourceResult, error) {
 	down, err := manager.ensure(server)
 	if err != nil {
 		return nil, err
 	}
 
-	return down.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	return down.session.ReadResource(ctx, params)
 }
 
-// GetPrompt renders a downstream prompt with the given arguments.
-func (manager *Manager) GetPrompt(ctx context.Context, server, name string, args map[string]string) (*mcp.GetPromptResult, error) {
+// GetPrompt renders a downstream prompt.
+func (manager *Manager) GetPrompt(ctx context.Context, server string, params *mcp.GetPromptParams) (*mcp.GetPromptResult, error) {
 	down, err := manager.ensure(server)
 	if err != nil {
 		return nil, err
 	}
 
-	return down.session.GetPrompt(ctx, &mcp.GetPromptParams{Name: name, Arguments: args})
+	return down.session.GetPrompt(ctx, params)
+}
+
+// Complete asks a downstream server to complete a prompt or resource template
+// argument.
+func (manager *Manager) Complete(ctx context.Context, server string, params *mcp.CompleteParams) (*mcp.CompleteResult, error) {
+	down, err := manager.ensure(server)
+	if err != nil {
+		return nil, err
+	}
+
+	return down.session.Complete(ctx, params)
 }
 
 // Subscribe asks a downstream server to report changes to a resource. Updates

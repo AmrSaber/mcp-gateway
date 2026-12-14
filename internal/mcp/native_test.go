@@ -28,6 +28,9 @@ func runFixture() {
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "0"}, &mcp.ServerOptions{
 		SubscribeHandler:   func(context.Context, *mcp.SubscribeRequest) error { return nil },
 		UnsubscribeHandler: func(context.Context, *mcp.UnsubscribeRequest) error { return nil },
+		CompletionHandler: func(_ context.Context, req *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
+			return &mcp.CompleteResult{Completion: mcp.CompletionResultDetails{Values: []string{req.Params.Ref.Type + ":" + req.Params.Argument.Value}}}, nil
+		},
 	})
 
 	// poke notifies subscribers of file:///a and adds a prompt (a list change).
@@ -39,6 +42,21 @@ func runFixture() {
 			})
 			_ = server.ResourceUpdated(ctx, &mcp.ResourceUpdatedNotificationParams{URI: "file:///a"})
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+		},
+	)
+	// ask needs the user's answer: it returns an input request first, then uses
+	// the answer on the retry.
+	server.AddTool(
+		&mcp.Tool{Name: "ask", InputSchema: map[string]any{"type": "object"}},
+		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			answer, ok := req.Params.InputResponses["q"].(*mcp.ElicitResult)
+			if !ok {
+				return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{"q": &mcp.ElicitParams{
+					Message:         "name?",
+					RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}},
+				}}}, nil
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "hello " + answer.Content["name"].(string)}}}, nil
 		},
 	)
 	server.AddResource(&mcp.Resource{Name: "a", URI: "file:///a"}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
@@ -61,7 +79,11 @@ type host struct {
 }
 
 // newHost connects an in-memory host to a gateway fronting one fixture server.
-func newHost(t *testing.T) *host {
+func newHost(t *testing.T) *host { return newHostAt(t, "") }
+
+// newHostAt is newHost with the host speaking a given protocol version ("" is
+// the latest, 2026-07-28).
+func newHostAt(t *testing.T, protocolVersion string) *host {
 	t.Helper()
 	ctx := context.Background()
 
@@ -84,9 +106,12 @@ func newHost(t *testing.T) *host {
 
 	updates := make(chan string, 10)
 	client := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "0"}, &mcp.ClientOptions{
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"name": "amr"}}, nil
+		},
 		ResourceUpdatedHandler: func(_ context.Context, req *mcp.ResourceUpdatedNotificationRequest) { updates <- req.Params.URI },
 	})
-	session, err := client.Connect(ctx, clientTransport, nil)
+	session, err := client.Connect(ctx, clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: protocolVersion})
 	if err != nil {
 		t.Fatalf("host connect: %v", err)
 	}
@@ -197,9 +222,76 @@ func TestNativeSubscriptionAndListRefresh(t *testing.T) {
 	eventually(t, "refreshed prompt list", func() bool { return slices.Contains(h.promptNames(t), "fx__extra") })
 }
 
-func TestNativeSubscribeRejectsForeignURI(t *testing.T) {
-	h := newHost(t)
+// Under 2026-07-28 a subscription is an asynchronous stream, so a rejection is
+// only visible on the legacy resources/subscribe call.
+func TestNativeSubscribeRejectsForeignURILegacy(t *testing.T) {
+	h := newHostAt(t, "2025-11-25")
 	if err := h.session.Subscribe(context.Background(), &mcp.SubscribeParams{URI: "file:///a"}); err == nil {
 		t.Error("expected an error for a non-gateway URI")
+	}
+}
+
+func TestNativeSubscriptionLegacyProtocol(t *testing.T) {
+	ctx := context.Background()
+	h := newHostAt(t, "2025-11-25")
+	gatewayURI := "mcp-gateway://fx/file:///a"
+
+	if err := h.session.Subscribe(ctx, &mcp.SubscribeParams{URI: gatewayURI}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if _, err := h.session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_call", Arguments: map[string]any{"server": "fx", "tool": "poke"}}); err != nil {
+		t.Fatalf("poke: %v", err)
+	}
+
+	select {
+	case got := <-h.updates:
+		if got != gatewayURI {
+			t.Errorf("update URI = %q, want %q", got, gatewayURI)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no resource update reached the host")
+	}
+}
+
+// The downstream's input request reaches the host, whose own elicitation UI
+// answers it, and the answer travels back to the downstream on the retry.
+func TestElicitationPassesThroughToHost(t *testing.T) {
+	for _, version := range []string{"", "2025-11-25"} {
+		t.Run("protocol "+version, func(t *testing.T) {
+			h := newHostAt(t, version)
+			res, err := h.session.CallTool(context.Background(), &mcp.CallToolParams{
+				Name:      "mcp_call",
+				Arguments: map[string]any{"server": "fx", "tool": "ask"},
+			})
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if got := res.Content[0].(*mcp.TextContent).Text; got != "hello amr" {
+				t.Errorf("result = %q, want %q", got, "hello amr")
+			}
+		})
+	}
+}
+
+func TestCompletionForwarded(t *testing.T) {
+	ctx := context.Background()
+	h := newHost(t)
+
+	// A resource template placeholder, addressed through the gateway URI.
+	res, err := h.session.Complete(ctx, &mcp.CompleteParams{
+		Ref:      &mcp.CompleteReference{Type: "ref/resource", URI: "mcp-gateway://fx/file:///notes/{id}"},
+		Argument: mcp.CompleteParamsArgument{Name: "id", Value: "7"},
+	})
+	if err != nil || len(res.Completion.Values) != 1 || res.Completion.Values[0] != "ref/resource:7" {
+		t.Fatalf("resource completion = %+v, %v", res, err)
+	}
+
+	// A prompt argument, addressed by its published name.
+	res, err = h.session.Complete(ctx, &mcp.CompleteParams{
+		Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "fx__hello"},
+		Argument: mcp.CompleteParamsArgument{Name: "x", Value: "y"},
+	})
+	if err != nil || len(res.Completion.Values) != 1 || res.Completion.Values[0] != "ref/prompt:y" {
+		t.Fatalf("prompt completion = %+v, %v", res, err)
 	}
 }

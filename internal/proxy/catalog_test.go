@@ -145,12 +145,12 @@ func TestReadResourceAndGetPrompt(t *testing.T) {
 	mgr := NewManager(&Config{Servers: map[string]ServerConfig{"srv": {}}})
 	mgr.sessions["srv"] = down
 
-	read, err := mgr.ReadResource(ctx, "srv", "file:///notes/42")
+	read, err := mgr.ReadResource(ctx, "srv", &mcp.ReadResourceParams{URI: "file:///notes/42"})
 	if err != nil || len(read.Contents) != 1 || read.Contents[0].Text != "note" {
 		t.Errorf("ReadResource = %+v, %v", read, err)
 	}
 
-	prompt, err := mgr.GetPrompt(ctx, "srv", "notes", map[string]string{"topic": "go"})
+	prompt, err := mgr.GetPrompt(ctx, "srv", &mcp.GetPromptParams{Name: "notes", Arguments: map[string]string{"topic": "go"}})
 	if err != nil || len(prompt.Messages) != 1 {
 		t.Fatalf("GetPrompt = %+v, %v", prompt, err)
 	}

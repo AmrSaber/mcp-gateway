@@ -22,6 +22,7 @@ func NewServer(manager *proxy.Manager) *mcp.Server {
 			Resources: &mcp.ResourceCapabilities{ListChanged: true},
 			Prompts:   &mcp.PromptCapabilities{ListChanged: true},
 		},
+		CompletionHandler:  n.complete,
 		SubscribeHandler:   n.subscribe,
 		UnsubscribeHandler: n.unsubscribe,
 	})

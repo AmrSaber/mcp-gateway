@@ -25,7 +25,11 @@ These are exposed natively, so the host uses its own resource and prompt feature
 - **Prompts.** Prompts of connected servers are listed as `<server>__<prompt>`. A host such as opencode shows them as commands.
 - **Lazy loading.** Only connected servers are listed. A server that has not been used stays disconnected and contributes nothing, so context cost stays flat.
 - **Refresh.** When a connected server reports a changed tool, prompt or resource list, the gateway reloads it and sends `list_changed` to the host. Servers that aren't connected aren't touched.
-- **Subscriptions.** `resources/subscribe` on a gateway URI is forwarded to the downstream server, and its `resources/updated` notifications come back under the gateway URI. Subscriptions are restored if a downstream server reconnects. Whether the host acts on the notifications depends on the host.
+- **Subscriptions.** A subscription to a gateway URI is forwarded to the downstream server, and its `resources/updated` notifications come back under the gateway URI. Subscriptions are restored if a downstream server reconnects. Whether the host acts on the notifications depends on the host.
+- **Completion.** Argument completion for prompts (`<server>__<prompt>`) and resource templates is forwarded to the owning server.
+- **Elicitation.** When a fronted server needs input from the user during a tool call, resource read or prompt, the gateway passes the request on to the host, so the host's own form UI answers it. Sampling and roots are not passed on.
+
+The gateway speaks MCP protocol 2026-07-28 and falls back to earlier versions, both towards the host and towards each fronted server. Under 2026-07-28 there is no `ping`, so the gateway detects a dead fronted server from its closed connection. Subscriptions use `subscriptions/listen` streams on that version and `resources/subscribe` on older ones.
 
 Server names may only contain letters, digits, `.`, `_` and `-`, because they appear in resource URIs.
 
