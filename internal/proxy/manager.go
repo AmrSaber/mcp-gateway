@@ -33,6 +33,9 @@ type Manager struct {
 	// parallel Start / concurrent requests.
 	connecting singleflight.Group
 
+	// instructions persists server instructions for `servers list`; nil disables it.
+	instructions *InstructionsCache
+
 	// hooks must be set (SetHooks) before Start.
 	hooks Hooks
 
@@ -117,6 +120,8 @@ type Ref struct {
 type ServerInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Instructions are what the server sent on a past connect, when known.
+	Instructions string `json:"instructions,omitempty"`
 }
 
 // NewManager builds a manager from config. It does not spawn anything yet —
@@ -128,6 +133,10 @@ func NewManager(config *Config) *Manager {
 		subs:     make(map[string]map[string]struct{}),
 	}
 }
+
+// SetInstructionsCache makes the manager record the instructions of every server
+// it connects. Call it before Start.
+func (manager *Manager) SetInstructionsCache(cache *InstructionsCache) { manager.instructions = cache }
 
 // SetHooks registers the callbacks for downstream changes. Call it before Start.
 func (manager *Manager) SetHooks(hooks Hooks) { manager.hooks = hooks }
@@ -177,15 +186,21 @@ func (manager *Manager) Close() {
 }
 
 // Servers returns the enabled servers' name + description, for `servers list`
-// and plugin injection. Independent of connection state.
+// and plugin injection. Independent of connection state. Instructions come from
+// the cache, so only servers that connected at some point have them.
 func (manager *Manager) Servers() []ServerInfo {
+	var cached map[string]string
+	if manager.instructions != nil {
+		cached = manager.instructions.Load()
+	}
+
 	var out []ServerInfo
 	for name, srv := range manager.config.Servers {
 		if !srv.isEnabled() {
 			continue
 		}
 
-		out = append(out, ServerInfo{Name: name, Description: srv.Description})
+		out = append(out, ServerInfo{Name: name, Description: srv.Description, Instructions: cached[name]})
 	}
 
 	return out
@@ -630,6 +645,7 @@ func (manager *Manager) connHooks(name string) connHooks {
 // and restores subscriptions lost with a previous connection.
 func (manager *Manager) afterConnect(name string, down *Downstream) {
 	manager.publish(name, down)
+	manager.recordInstructions(name, down)
 
 	if down.session == nil {
 		return
@@ -760,4 +776,21 @@ func (manager *Manager) Unsubscribe(ctx context.Context, server, uri string) err
 	}
 
 	return down.session.Unsubscribe(ctx, &mcp.UnsubscribeParams{URI: uri})
+}
+
+// recordInstructions saves what the server said about itself. Failures are only
+// logged: the cache must never block a connection.
+func (manager *Manager) recordInstructions(name string, down *Downstream) {
+	if manager.instructions == nil || down.session == nil {
+		return
+	}
+
+	var instructions string
+	if init := down.session.InitializeResult(); init != nil {
+		instructions = init.Instructions
+	}
+
+	if err := manager.instructions.Set(name, instructions); err != nil {
+		log.Printf("caching instructions of %q: %v", name, err)
+	}
 }

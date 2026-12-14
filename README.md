@@ -139,6 +139,10 @@ The resolution environment is the process environment with the server's `environ
 
 mcp-gateway never learns about any specific secret store — the author supplies the command, as in the `{cmd:kv get ...}` and `{env:...}` directives in the config example above.
 
+## Server instructions
+
+Fronted servers can send usage instructions when they connect. Each gateway records them in `instructions.json` in the user cache dir (`~/.cache/mcp-gateway/` on Linux), so every session shares them. Writers hold an flock on `instructions.lock` next to it and re-read the file under the lock. `servers list` merges the cache into its output, ignoring servers that are no longer configured, and the opencode plugin shows each server's instructions (capped at 2 KB) under its line in the injected list. A server shows instructions only after it has connected once on this machine.
+
 ## CLI
 
 ```
