@@ -187,7 +187,7 @@ func TestEnsureDedupesConcurrentConnects(t *testing.T) {
 	t.Cleanup(func() { connect = orig })
 
 	var connects atomic.Int32
-	connect = func(name string, _ ServerConfig) (*Downstream, error) {
+	connect = func(name string, _ ServerConfig, _ connHooks) (*Downstream, error) {
 		connects.Add(1)
 		time.Sleep(10 * time.Millisecond) // widen the race window
 		return &Downstream{name: name}, nil
@@ -227,7 +227,7 @@ func TestEnsureReconnectsDeadSession(t *testing.T) {
 	t.Cleanup(func() { connect = origConnect; sessionAlive = origAlive })
 
 	var connects atomic.Int32
-	connect = func(name string, _ ServerConfig) (*Downstream, error) {
+	connect = func(name string, _ ServerConfig, _ connHooks) (*Downstream, error) {
 		connects.Add(1)
 		return &Downstream{name: name}, nil
 	}

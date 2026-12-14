@@ -34,7 +34,9 @@ func searchTool() *mcp.Tool {
 			"NOTE: schemas are NOT returned here. If 'matchedFields' includes \"input schema\" (or you " +
 			"need a tool's parameters or a prompt's arguments), call mcp_describe next with the result's kind — " +
 			"mega-tools often bury their real capabilities (routes, options) in parameter descriptions. " +
-			"Then act: mcp_call runs a tool, mcp_read reads a resource, mcp_prompt renders a prompt.",
+			"Then act: mcp_call runs a tool. Read a resource with your own MCP resource tools, using the result's 'uri' " +
+			"(for a template, fill in its placeholders first). A prompt of a connected server is offered natively by the " +
+			"gateway as '<server>__<name>'.",
 	}
 }
 

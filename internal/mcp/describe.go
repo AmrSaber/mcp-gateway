@@ -22,8 +22,7 @@ func describeTool() *mcp.Tool {
 		Name: "mcp_describe",
 		Description: "Get the full definition of one item fronted by the gateway, identified by its server, kind and name " +
 			"(all as returned by mcp_search). For a tool it returns the input schema (use before mcp_call); " +
-			"for a prompt, its arguments (use before mcp_prompt); for a resource or template, its details " +
-			"such as MIME type and description (use before mcp_read).",
+			"for a prompt, its arguments; for a resource or template, its details such as MIME type and description.",
 	}
 }
 

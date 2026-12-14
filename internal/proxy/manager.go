@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +33,18 @@ type Manager struct {
 	// server is connected (subprocess spawned) at most once, even under
 	// parallel Start / concurrent requests.
 	connecting singleflight.Group
+
+	// hooks must be set (SetHooks) before Start.
+	hooks Hooks
+
+	// refreshLock serializes list refreshes so concurrent change notifications
+	// can't apply an older listing over a newer one.
+	refreshLock sync.Mutex
+
+	// subs records the subscriptions we hold per server, so they can be
+	// restored when a dead server reconnects.
+	subsLock sync.Mutex
+	subs     map[string]map[string]struct{}
 }
 
 // Downstream is one connected (or connectable) fronted server.
@@ -40,13 +55,42 @@ type Downstream struct {
 	resources []*mcp.Resource
 	templates []*mcp.ResourceTemplate
 	prompts   []*mcp.Prompt
+
+	// canSubscribe is whether the server supports resources/subscribe.
+	canSubscribe bool
+}
+
+// Catalog is what a connected server exposes beyond tools. The gateway
+// publishes it natively, so hosts use their own resource and prompt features.
+type Catalog struct {
+	Resources []*mcp.Resource
+	Templates []*mcp.ResourceTemplate
+	Prompts   []*mcp.Prompt
+}
+
+// Hooks lets the gateway's MCP server mirror what happens downstream. Both
+// fire only for servers that are connected (expanded), never for lazy ones.
+type Hooks struct {
+	// CatalogChanged fires after a server connects and whenever it reports a
+	// list change.
+	CatalogChanged func(server string, catalog Catalog)
+	// ResourceUpdated fires when a subscribed downstream resource changes.
+	ResourceUpdated func(server, uri string)
+}
+
+// connHooks are the callbacks a downstream connection invokes on notifications.
+type connHooks struct {
+	listChanged     func()
+	resourceUpdated func(uri string)
 }
 
 // Ref is a search result: an item paired with its owning server and kind.
 //
-// Name is the identifier to pass back to the other meta-tools: the tool or
+// Name is the identifier to pass back to mcp_describe and mcp_call: the tool or
 // prompt name, the resource URI, or the resource URI template. Title is the
-// display name of resources, templates and prompts, when there is one.
+// display name of resources, templates and prompts, when there is one. URI is
+// set for resources and templates: it is what the host's own resource tools
+// read (for a template, with the placeholders filled in).
 //
 // Matched lists which of the caller's query terms hit this item. MatchedFields
 // lists which fields those hits landed in ("name", "description", "input
@@ -60,6 +104,7 @@ type Ref struct {
 	Kind          Kind     `json:"kind"`
 	Name          string   `json:"name"`
 	Title         string   `json:"title,omitempty"`
+	URI           string   `json:"uri,omitempty"`
 	Description   string   `json:"description"`
 	Matched       []string `json:"matched"`
 	MatchedFields []string `json:"matchedFields"`
@@ -77,8 +122,12 @@ func NewManager(config *Config) *Manager {
 	return &Manager{
 		config:   config,
 		sessions: make(map[string]*Downstream),
+		subs:     make(map[string]map[string]struct{}),
 	}
 }
+
+// SetHooks registers the callbacks for downstream changes. Call it before Start.
+func (manager *Manager) SetHooks(hooks Hooks) { manager.hooks = hooks }
 
 // Start connects all enabled servers whose spawn mode is eager. Lazy servers
 // are connected on first use (see ensure).
@@ -316,6 +365,7 @@ func scoreEntry(server string, e entry, terms []string) (itemScore, bool) {
 			Kind:          e.kind,
 			Name:          e.id,
 			Title:         e.label,
+			URI:           e.uri,
 			Description:   e.desc,
 			Matched:       matched,
 			MatchedFields: fields,
@@ -371,27 +421,6 @@ func (manager *Manager) Call(ctx context.Context, server, tool string, args any)
 	})
 }
 
-// ReadResource reads a downstream resource by URI. Templates are expanded by
-// the caller; the downstream server validates the resulting URI.
-func (manager *Manager) ReadResource(ctx context.Context, server, uri string) (*mcp.ReadResourceResult, error) {
-	down, err := manager.ensure(server)
-	if err != nil {
-		return nil, err
-	}
-
-	return down.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
-}
-
-// GetPrompt renders a downstream prompt with the given arguments.
-func (manager *Manager) GetPrompt(ctx context.Context, server, name string, args map[string]string) (*mcp.GetPromptResult, error) {
-	down, err := manager.ensure(server)
-	if err != nil {
-		return nil, err
-	}
-
-	return down.session.GetPrompt(ctx, &mcp.GetPromptParams{Name: name, Arguments: args})
-}
-
 // livenessTimeout bounds the readiness ping ensure sends before reusing a
 // cached downstream. Short: it's a local stdio round-trip.
 const livenessTimeout = 2 * time.Second
@@ -438,14 +467,16 @@ func (manager *Manager) ensure(name string) (*Downstream, error) {
 			return nil, fmt.Errorf("server %q is disabled", name)
 		}
 
-		down, err := connect(name, srv)
+		down, err := connect(name, srv, manager.connHooks(name))
 		if err != nil {
 			return nil, err
 		}
 
 		manager.lock.Lock()
-		defer manager.lock.Unlock()
 		manager.sessions[name] = down
+		manager.lock.Unlock()
+
+		manager.afterConnect(name, down)
 		return down, nil
 	})
 
@@ -476,7 +507,7 @@ var sessionAlive = func(down *Downstream) bool {
 // for remote (URL) servers. It is a var so tests can stub it without spawning
 // real subprocesses. The handshake is bounded by srv.Timeout; the subprocess
 // lifetime is not tied to any context (see transportFor).
-var connect = func(name string, srv ServerConfig) (*Downstream, error) {
+var connect = func(name string, srv ServerConfig, hooks connHooks) (*Downstream, error) {
 	transport, err := transportFor(context.Background(), srv.Server)
 	if err != nil {
 		return nil, fmt.Errorf("configuring transport for %q: %w", name, err)
@@ -485,7 +516,14 @@ var connect = func(name string, srv ServerConfig) (*Downstream, error) {
 	connectCtx, cancel := context.WithTimeout(context.Background(), srv.Timeout.orDefault())
 	defer cancel()
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "mcp-gateway", Version: "0.1.0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "mcp-gateway", Version: "0.1.0"}, &mcp.ClientOptions{
+		ToolListChangedHandler:     func(context.Context, *mcp.ToolListChangedRequest) { hooks.listChanged() },
+		PromptListChangedHandler:   func(context.Context, *mcp.PromptListChangedRequest) { hooks.listChanged() },
+		ResourceListChangedHandler: func(context.Context, *mcp.ResourceListChangedRequest) { hooks.listChanged() },
+		ResourceUpdatedHandler: func(_ context.Context, req *mcp.ResourceUpdatedNotificationRequest) {
+			hooks.resourceUpdated(req.Params.URI)
+		},
+	})
 
 	session, err := client.Connect(connectCtx, transport, nil)
 	if err != nil {
@@ -518,6 +556,7 @@ func load(ctx context.Context, name string, session *mcp.ClientSession) (*Downst
 		caps = *init.Capabilities
 	}
 	if caps.Resources != nil {
+		down.canSubscribe = caps.Resources.Subscribe
 		down.resources = collectOptional(name, "resources", session.Resources(ctx, nil))
 		down.templates = collectOptional(name, "resource templates", session.ResourceTemplates(ctx, nil))
 	}
@@ -560,4 +599,143 @@ func transportFor(ctx context.Context, spec ServerSpec) (mcp.Transport, error) {
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = merged
 	return &mcp.CommandTransport{Command: cmd}, nil
+}
+
+// connHooks returns the notification callbacks for one downstream connection.
+func (manager *Manager) connHooks(name string) connHooks {
+	return connHooks{
+		// Reload in a goroutine: the notification arrives on the session's read
+		// loop, which the reload's own requests need.
+		listChanged: func() { go manager.refresh(name) },
+		resourceUpdated: func(uri string) {
+			if manager.hooks.ResourceUpdated != nil {
+				manager.hooks.ResourceUpdated(name, uri)
+			}
+		},
+	}
+}
+
+// afterConnect runs once per new connection: it publishes the server's catalog
+// and restores subscriptions lost with a previous connection.
+func (manager *Manager) afterConnect(name string, down *Downstream) {
+	manager.publish(name, down)
+
+	if down.session == nil {
+		return
+	}
+
+	manager.subsLock.Lock()
+	uris := slices.Collect(maps.Keys(manager.subs[name]))
+	manager.subsLock.Unlock()
+
+	for _, uri := range uris {
+		if err := down.session.Subscribe(context.Background(), &mcp.SubscribeParams{URI: uri}); err != nil {
+			log.Printf("restoring subscription to %q on %q: %v", uri, name, err)
+		}
+	}
+}
+
+func (manager *Manager) publish(name string, down *Downstream) {
+	if manager.hooks.CatalogChanged != nil {
+		manager.hooks.CatalogChanged(name, Catalog{Resources: down.resources, Templates: down.templates, Prompts: down.prompts})
+	}
+}
+
+// refresh reloads the lists of an already-connected server after it reported a
+// change. A server that isn't connected is left alone: it loads fresh on
+// connect, so lazy servers cost nothing here.
+func (manager *Manager) refresh(name string) {
+	manager.refreshLock.Lock()
+	defer manager.refreshLock.Unlock()
+
+	manager.lock.RLock()
+	down, ok := manager.sessions[name]
+	srv := manager.config.Servers[name]
+	manager.lock.RUnlock()
+	if !ok || down.session == nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), srv.Timeout.orDefault())
+	defer cancel()
+
+	fresh, err := load(ctx, name, down.session)
+	if err != nil {
+		log.Printf("refreshing %q: %v", name, err)
+		return
+	}
+
+	manager.lock.Lock()
+	current := manager.sessions[name] == down
+	if current {
+		manager.sessions[name] = fresh
+	}
+	manager.lock.Unlock()
+
+	if current {
+		manager.publish(name, fresh)
+	}
+}
+
+// ReadResource reads a downstream resource by URI, connecting the server if
+// needed. Templates are expanded by the caller; the downstream server validates
+// the resulting URI.
+func (manager *Manager) ReadResource(ctx context.Context, server, uri string) (*mcp.ReadResourceResult, error) {
+	down, err := manager.ensure(server)
+	if err != nil {
+		return nil, err
+	}
+
+	return down.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+}
+
+// GetPrompt renders a downstream prompt with the given arguments.
+func (manager *Manager) GetPrompt(ctx context.Context, server, name string, args map[string]string) (*mcp.GetPromptResult, error) {
+	down, err := manager.ensure(server)
+	if err != nil {
+		return nil, err
+	}
+
+	return down.session.GetPrompt(ctx, &mcp.GetPromptParams{Name: name, Arguments: args})
+}
+
+// Subscribe asks a downstream server to report changes to a resource. Updates
+// arrive through Hooks.ResourceUpdated.
+func (manager *Manager) Subscribe(ctx context.Context, server, uri string) error {
+	down, err := manager.ensure(server)
+	if err != nil {
+		return err
+	}
+	if !down.canSubscribe {
+		return fmt.Errorf("server %q does not support resource subscriptions", server)
+	}
+
+	if err := down.session.Subscribe(ctx, &mcp.SubscribeParams{URI: uri}); err != nil {
+		return err
+	}
+
+	manager.subsLock.Lock()
+	defer manager.subsLock.Unlock()
+	if manager.subs[server] == nil {
+		manager.subs[server] = make(map[string]struct{})
+	}
+	manager.subs[server][uri] = struct{}{}
+	return nil
+}
+
+// Unsubscribe stops a subscription. It never connects a server: one that isn't
+// connected holds no subscription.
+func (manager *Manager) Unsubscribe(ctx context.Context, server, uri string) error {
+	manager.subsLock.Lock()
+	delete(manager.subs[server], uri)
+	manager.subsLock.Unlock()
+
+	manager.lock.RLock()
+	down, ok := manager.sessions[server]
+	manager.lock.RUnlock()
+	if !ok || down.session == nil {
+		return nil
+	}
+
+	return down.session.Unsubscribe(ctx, &mcp.UnsubscribeParams{URI: uri})
 }

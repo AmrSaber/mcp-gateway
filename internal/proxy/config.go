@@ -5,11 +5,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/tidwall/jsonc"
 )
+
+// serverName is the allowed shape of a server name: it becomes the host part of
+// published resource URIs.
+var serverName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // DefaultTimeout is the connect/handshake timeout applied when a server omits
 // its own "timeout".
@@ -208,6 +213,9 @@ func loadConfigFrom(path string) (*Config, error) {
 	}
 
 	for name, srv := range cfg.Servers {
+		if !serverName.MatchString(name) {
+			return nil, fmt.Errorf("server %q: name may only contain letters, digits, '.', '_' and '-' (it appears in resource URIs)", name)
+		}
 		if err := srv.validate(); err != nil {
 			return nil, fmt.Errorf("server %q: %w", name, err)
 		}

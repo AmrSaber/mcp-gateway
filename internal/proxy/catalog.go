@@ -33,11 +33,13 @@ func ParseKind(s string) (Kind, error) {
 // entry is the kind-independent view of a downstream item that search scores.
 type entry struct {
 	kind Kind
-	// id is what the agent passes back to mcp_describe / mcp_call / mcp_read /
-	// mcp_prompt: tool or prompt name, resource URI, or URI template.
+	// id is what the agent passes back to mcp_describe / mcp_call: tool or
+	// prompt name, resource URI, or URI template.
 	id string
 	// label is the display name, searched together with id. Empty for tools.
-	label  string
+	label string
+	// uri is the gateway URI hosts read, for resources and templates.
+	uri    string
 	desc   string
 	schema string // serialized input schema or prompt arguments
 }
@@ -50,10 +52,10 @@ func (down *Downstream) entries() []entry {
 		out = append(out, entry{kind: KindTool, id: t.Name, desc: t.Description, schema: toJSON(t.InputSchema)})
 	}
 	for _, r := range down.resources {
-		out = append(out, entry{kind: KindResource, id: r.URI, label: labelOf(r.Title, r.Name), desc: r.Description})
+		out = append(out, entry{kind: KindResource, id: r.URI, uri: GatewayURI(down.name, r.URI), label: labelOf(r.Title, r.Name), desc: r.Description})
 	}
 	for _, t := range down.templates {
-		out = append(out, entry{kind: KindTemplate, id: t.URITemplate, label: labelOf(t.Title, t.Name), desc: t.Description})
+		out = append(out, entry{kind: KindTemplate, id: t.URITemplate, uri: GatewayURI(down.name, t.URITemplate), label: labelOf(t.Title, t.Name), desc: t.Description})
 	}
 	for _, p := range down.prompts {
 		out = append(out, entry{kind: KindPrompt, id: p.Name, label: p.Title, desc: p.Description, schema: toJSON(p.Arguments)})

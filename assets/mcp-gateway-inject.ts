@@ -22,7 +22,8 @@ const SYSTEM_PRIMER = [
   "   Results are ranked primarily by HOW MANY of your keywords match, then by where they matched (name > description > schema).",
   "2. If a result's `matchedFields` includes \"input schema\", or you need the parameters or arguments,",
   "   call `mcp_describe` with the result's server, kind and name — search does NOT return schemas.",
-  "3. Act on it: `mcp_call` runs a tool, `mcp_read` reads a resource (or a filled-in template), `mcp_prompt` renders a prompt.",
+  "3. Act on it: `mcp_call` runs a tool. Read a resource with your MCP resource tools using the result's `uri`",
+  "   (fill in a template's placeholders first). Prompts of servers you have used also appear as commands named `server__prompt`.",
   "Do not conclude a capability is missing from an empty search — try broader or alternative keywords first.",
 ].join("\n");
 

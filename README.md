@@ -9,15 +9,25 @@ Normally every MCP server an agent connects to injects all of its tool schemas a
 mcp-gateway runs as a single MCP server (the proxy) in front of all the others. The agent sees only these meta-tools instead of the dozens of tools, resources and prompts the fronted servers actually expose:
 
 - `mcp_servers()` — list the fronted servers, one `name: description` per line. The starting point for discovery. The opencode plugin injects this same list every turn, so opencode agents rarely need it; other agents call it to learn what exists.
-- `mcp_search({ query, server?, kind?, limit? })` — find items by keyword. Searches **tools, resources, resource templates and prompts**; `kind` (`tool`, `resource`, `template` or `prompt`) restricts it to one, and the default is all. `query` is a required, non-empty list of keywords; an item matches if any term appears in its name, description, or input schema (prompt arguments count as schema), case-insensitive. Results are ranked **breadth-first**: by how many distinct keywords match, then by where they matched (name > description > schema). Capped at 15 by default; `limit` may be raised up to 50. Returns `{ server, kind, name, title?, description, matched, matchedFields }` — `name` is the tool or prompt name, the resource URI, or the URI template. The schema is **not** included (see `mcp_describe`).
+- `mcp_search({ query, server?, kind?, limit? })` — find items by keyword. Searches **tools, resources, resource templates and prompts**; `kind` (`tool`, `resource`, `template` or `prompt`) restricts it to one, and the default is all. `query` is a required, non-empty list of keywords; an item matches if any term appears in its name, description, or input schema (prompt arguments count as schema), case-insensitive. Results are ranked **breadth-first**: by how many distinct keywords match, then by where they matched (name > description > schema). Capped at 15 by default; `limit` may be raised up to 50. Returns `{ server, kind, name, title?, uri?, description, matched, matchedFields }` — `name` is the tool or prompt name, the resource URI, or the URI template; `uri` (resources and templates) is what to read through the host's resource tools. The schema is **not** included (see `mcp_describe`).
 - `mcp_describe({ server, kind, name })` — full definition of one item: a tool's input schema, a prompt's arguments, or a resource's or template's details. `kind` is required, because a tool and a prompt can share a name. Needed when a hit's `matchedFields` includes `"input schema"`: mega-tools bury real capabilities (routes, options) in parameter descriptions, which search matches on but does not return.
 - `mcp_call({ server, tool, args })` — invoke a tool, returns its result.
-- `mcp_read({ server, uri })` — read a resource, or a resource template with its placeholders filled in. Text comes back as text, images and audio natively, other binary data as an embedded resource.
-- `mcp_prompt({ server, name, args? })` — render a prompt. Returns its messages, each preceded by a `[role]` line, because a tool result has no roles. `args` are string values.
 
-A typical flow is `search` → `call` / `read` / `prompt`. Insert a `describe` step when a search hit's `matchedFields` includes `"input schema"` — that signals the capability you matched is buried in a parameter description, which search doesn't return, so you fetch the full schema before acting. Most tasks skip `describe`.
+A typical flow is `search` → `call`, or `search` → read the hit's `uri` with the host's resource tools. Insert a `describe` step when a search hit's `matchedFields` includes `"input schema"` — that signals the capability you matched is buried in a parameter description, which search doesn't return, so you fetch the full schema before acting. Most tasks skip `describe`.
 
 Resources, templates and prompts are listed only from servers that advertise those capabilities. A server that fails to list them still connects, with its tools.
+
+## Resources, prompts and subscriptions
+
+These are exposed natively, so the host uses its own resource and prompt features. The gateway adds no tools for them.
+
+- **Resources.** Every resource is addressed as `mcp-gateway://<server>/<downstream uri>`. A catch-all template, `mcp-gateway://{server}/{+uri}`, reads any resource of any fronted server, connecting that server if needed. Once a server is connected, its concrete resources and templates are also listed under the same scheme.
+- **Prompts.** Prompts of connected servers are listed as `<server>__<prompt>`. A host such as opencode shows them as commands.
+- **Lazy loading.** Only connected servers are listed. A server that has not been used stays disconnected and contributes nothing, so context cost stays flat.
+- **Refresh.** When a connected server reports a changed tool, prompt or resource list, the gateway reloads it and sends `list_changed` to the host. Servers that aren't connected aren't touched.
+- **Subscriptions.** `resources/subscribe` on a gateway URI is forwarded to the downstream server, and its `resources/updated` notifications come back under the gateway URI. Subscriptions are restored if a downstream server reconnects. Whether the host acts on the notifications depends on the host.
+
+Server names may only contain letters, digits, `.`, `_` and `-`, because they appear in resource URIs.
 
 The proxy spawns each fronted server as a persistent subprocess (or connects to a remote one) and proxies calls over its transport, so in-memory server state survives across calls within a session. Eager servers connect in the background at launch, so the gateway answers immediately instead of waiting on every downstream handshake.
 

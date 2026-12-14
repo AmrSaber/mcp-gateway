@@ -32,6 +32,8 @@ func runAgentMCP(cmd *cobra.Command, _ []string) error {
 	}
 
 	manager := proxy.NewManager(config)
+	// Built before Start: it registers the hooks that mirror connecting servers.
+	server := mcptools.NewServer(manager)
 	// Connect eager servers in the background so the gateway answers MCP
 	// requests immediately instead of blocking startup on every downstream
 	// handshake. Servers not yet connected are ensured (and deduped against
@@ -44,9 +46,6 @@ func runAgentMCP(cmd *cobra.Command, _ []string) error {
 		}
 	}()
 	defer manager.Close()
-
-	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-gateway", Version: "0.1.0"}, nil)
-	mcptools.Register(server, manager)
 
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		return fmt.Errorf("mcp server error: %w", err)
