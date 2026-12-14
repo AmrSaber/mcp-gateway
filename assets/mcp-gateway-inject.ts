@@ -17,12 +17,12 @@ const SYSTEM_PRIMER = [
   "mcp-gateway is a single gateway that fronts many MCP servers. Their tools are not loaded into your",
   "context up front — you reach them on demand through the gateway.",
   `The servers available behind the gateway are injected each turn in a \`${BLOCK_OPEN}\` block (name: description).`,
-  "To use any of their tools:",
-  "1. `mcp_search` with a list of keywords (not a sentence) to discover tools. Results are ranked",
-  "   primarily by HOW MANY of your keywords match, then by where they matched (name > description > schema).",
-  "2. If a result's `matchedFields` includes \"input schema\", or you need the tool's parameters,",
-  "   call `mcp_describe` — search does NOT return schemas.",
-  "3. `mcp_call` to run it, passing server + tool + args.",
+  "Servers expose tools, resources (readable data), resource templates and prompts. To use any of them:",
+  "1. `mcp_search` with a list of keywords (not a sentence) to discover items of every kind (filter with `kind`).",
+  "   Results are ranked primarily by HOW MANY of your keywords match, then by where they matched (name > description > schema).",
+  "2. If a result's `matchedFields` includes \"input schema\", or you need the parameters or arguments,",
+  "   call `mcp_describe` with the result's server, kind and name — search does NOT return schemas.",
+  "3. Act on it: `mcp_call` runs a tool, `mcp_read` reads a resource (or a filled-in template), `mcp_prompt` renders a prompt.",
   "Do not conclude a capability is missing from an empty search — try broader or alternative keywords first.",
 ].join("\n");
 

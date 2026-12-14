@@ -12,29 +12,36 @@ import (
 
 // DescribeArgs are the inputs to mcp_describe.
 type DescribeArgs struct {
-	Server string `json:"server" jsonschema:"the server the tool belongs to (from mcp_search results)."`
-	Tool   string `json:"tool" jsonschema:"the tool name to describe (from mcp_search results)."`
+	Server string `json:"server" jsonschema:"the server the item belongs to (from mcp_search results)."`
+	Kind   string `json:"kind" jsonschema:"the kind of item to describe: tool, resource, template or prompt (from mcp_search results). Required, because different kinds can share a name."`
+	Name   string `json:"name" jsonschema:"the item's name as returned by mcp_search: tool or prompt name, resource URI, or resource URI template."`
 }
 
 func describeTool() *mcp.Tool {
 	return &mcp.Tool{
 		Name: "mcp_describe",
-		Description: "Get the full input schema (parameters) for a specific tool fronted by the gateway, " +
-			"identified by its server and name (as returned by mcp_search). " +
-			"Use this before mcp_call to learn what arguments the tool expects.",
+		Description: "Get the full definition of one item fronted by the gateway, identified by its server, kind and name " +
+			"(all as returned by mcp_search). For a tool it returns the input schema (use before mcp_call); " +
+			"for a prompt, its arguments (use before mcp_prompt); for a resource or template, its details " +
+			"such as MIME type and description (use before mcp_read).",
 	}
 }
 
 func describeHandler(manager *proxy.Manager) func(context.Context, *mcp.CallToolRequest, DescribeArgs) (*mcp.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, args DescribeArgs) (*mcp.CallToolResult, any, error) {
-		schema, err := manager.Describe(ctx, args.Server, args.Tool)
+		kind, err := proxy.ParseKind(args.Kind)
 		if err != nil {
-			return nil, nil, fmt.Errorf("describing tool: %w", err)
+			return nil, nil, err
 		}
 
-		out, err := json.Marshal(schema)
+		def, err := manager.Describe(ctx, args.Server, kind, args.Name)
 		if err != nil {
-			return nil, nil, fmt.Errorf("marshalling schema: %w", err)
+			return nil, nil, fmt.Errorf("describing %s: %w", kind, err)
+		}
+
+		out, err := json.Marshal(def)
+		if err != nil {
+			return nil, nil, fmt.Errorf("marshalling definition: %w", err)
 		}
 
 		return &mcp.CallToolResult{

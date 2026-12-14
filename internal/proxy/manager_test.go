@@ -37,6 +37,10 @@ func megaTool() *mcp.Tool {
 	}
 }
 
+func toolEntry(t *mcp.Tool) entry {
+	return entry{kind: KindTool, id: t.Name, desc: t.Description, schema: toJSON(t.InputSchema)}
+}
+
 func TestScoreToolWeights(t *testing.T) {
 	// name hit = 6, description hit = 3, schema hit = 1, per matched term.
 	cases := []struct {
@@ -91,7 +95,7 @@ func TestScoreToolWeights(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
-			s, ok := scoreTool("srv", c.Tool, c.Terms)
+			s, ok := scoreEntry("srv", toolEntry(c.Tool), c.Terms)
 			if !ok {
 				t.Fatalf("expected a match")
 			}
@@ -109,7 +113,7 @@ func TestScoreToolWeights(t *testing.T) {
 }
 
 func TestScoreToolNoMatch(t *testing.T) {
-	if _, ok := scoreTool("srv", &mcp.Tool{Name: "a", Description: "b"}, []string{"nope"}); ok {
+	if _, ok := scoreEntry("srv", toolEntry(&mcp.Tool{Name: "a", Description: "b"}), []string{"nope"}); ok {
 		t.Error("expected no match")
 	}
 }
@@ -117,9 +121,9 @@ func TestScoreToolNoMatch(t *testing.T) {
 func TestSortByRelevanceBreadthFirst(t *testing.T) {
 	// A tool matching 2 terms (only in schema, low field score) must outrank a
 	// tool matching 1 term with a high field score (name). Breadth wins.
-	scored := []toolScore{
-		{Ref: ToolRef{Name: "name_hit"}, TermsMatched: 1, Score: 6},
-		{Ref: ToolRef{Name: "two_schema_hits"}, TermsMatched: 2, Score: 2},
+	scored := []itemScore{
+		{Ref: Ref{Name: "name_hit"}, TermsMatched: 1, Score: 6},
+		{Ref: Ref{Name: "two_schema_hits"}, TermsMatched: 2, Score: 2},
 	}
 	sortByRelevance(scored)
 	if scored[0].Ref.Name != "two_schema_hits" {
@@ -129,9 +133,9 @@ func TestSortByRelevanceBreadthFirst(t *testing.T) {
 
 func TestSortByRelevanceFieldTiebreak(t *testing.T) {
 	// Same breadth → higher field score wins.
-	scored := []toolScore{
-		{Ref: ToolRef{Name: "schema"}, TermsMatched: 1, Score: 1},
-		{Ref: ToolRef{Name: "name"}, TermsMatched: 1, Score: 6},
+	scored := []itemScore{
+		{Ref: Ref{Name: "schema"}, TermsMatched: 1, Score: 1},
+		{Ref: Ref{Name: "name"}, TermsMatched: 1, Score: 6},
 	}
 	sortByRelevance(scored)
 	if scored[0].Ref.Name != "name" {
@@ -151,14 +155,14 @@ func TestNormalizeTerms(t *testing.T) {
 // exercises them without spawning anything.
 func TestSearchRejectsEmptyQuery(t *testing.T) {
 	mgr := NewManager(&Config{Servers: map[string]ServerConfig{}})
-	if _, err := mgr.Search(context.Background(), []string{"  ", ""}, "", 0); err == nil {
+	if _, err := mgr.Search(context.Background(), []string{"  ", ""}, "", "", 0); err == nil {
 		t.Error("expected error for empty query, got nil")
 	}
 }
 
 func TestSearchRejectsLimitOverMax(t *testing.T) {
 	mgr := NewManager(&Config{Servers: map[string]ServerConfig{}})
-	if _, err := mgr.Search(context.Background(), []string{"calendar"}, "", MaxSearchLimit+1); err == nil {
+	if _, err := mgr.Search(context.Background(), []string{"calendar"}, "", "", MaxSearchLimit+1); err == nil {
 		t.Errorf("expected error for limit > %d, got nil", MaxSearchLimit)
 	}
 }

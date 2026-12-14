@@ -15,4 +15,6 @@ func Register(server *mcp.Server, manager *proxy.Manager) {
 	mcp.AddTool(server, searchTool(), searchHandler(manager))
 	mcp.AddTool(server, describeTool(), describeHandler(manager))
 	mcp.AddTool(server, callTool(), callHandler(manager))
+	mcp.AddTool(server, readTool(), readHandler(manager))
+	mcp.AddTool(server, promptTool(), promptHandler(manager))
 }

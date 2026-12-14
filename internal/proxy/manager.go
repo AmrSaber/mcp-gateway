@@ -3,7 +3,6 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -35,23 +34,32 @@ type Manager struct {
 
 // Downstream is one connected (or connectable) fronted server.
 type Downstream struct {
-	name    string
-	session *mcp.ClientSession
-	tools   []*mcp.Tool
+	name      string
+	session   *mcp.ClientSession
+	tools     []*mcp.Tool
+	resources []*mcp.Resource
+	templates []*mcp.ResourceTemplate
+	prompts   []*mcp.Prompt
 }
 
-// ToolRef is a search result: a tool paired with its owning server.
+// Ref is a search result: an item paired with its owning server and kind.
 //
-// Matched lists which of the caller's query terms hit this tool. MatchedFields
+// Name is the identifier to pass back to the other meta-tools: the tool or
+// prompt name, the resource URI, or the resource URI template. Title is the
+// display name of resources, templates and prompts, when there is one.
+//
+// Matched lists which of the caller's query terms hit this item. MatchedFields
 // lists which fields those hits landed in ("name", "description", "input
 // schema"). Together they let the agent judge relevance and know where to look:
 // a hit in "input schema" means the capability is buried in a parameter (mega-
 // tools that wrap many sub-operations often hide routes/options in a parameter
 // description) — the agent should call mcp_describe to see it, since the schema
 // is deliberately NOT returned here (keeps results lean).
-type ToolRef struct {
+type Ref struct {
 	Server        string   `json:"server"`
+	Kind          Kind     `json:"kind"`
 	Name          string   `json:"name"`
+	Title         string   `json:"title,omitempty"`
 	Description   string   `json:"description"`
 	Matched       []string `json:"matched"`
 	MatchedFields []string `json:"matchedFields"`
@@ -135,8 +143,8 @@ func (manager *Manager) Servers() []ServerInfo {
 // the limit up to MaxSearchLimit. Asking for more fails rather than silently
 // clamping, so the caller knows their request wasn't honoured.
 const (
-	DefaultSearchLimit = 5
-	MaxSearchLimit     = 25
+	DefaultSearchLimit = 15
+	MaxSearchLimit     = 50
 )
 
 // Field weights for scoring (binary per field: a term either hits a field or it
@@ -148,29 +156,31 @@ const (
 	scoreSchema      = 1
 )
 
-// toolScore is the internal ranking record for one matched tool.
-type toolScore struct {
-	Ref          ToolRef
+// itemScore is the internal ranking record for one matched item.
+type itemScore struct {
+	Ref          Ref
 	TermsMatched int // distinct query terms that hit (primary sort key)
 	Score        int // field-weighted score (tiebreak)
 }
 
-// Search finds fronted tools matching the query terms, ranked by relevance.
+// Search finds fronted tools, resources, resource templates and prompts
+// matching the query terms, ranked by relevance.
 //
 // Queries must contain at least one non-blank term — an empty query fails
-// rather than returning everything, since dumping all tools would defeat the
-// gateway's whole point (keeping tools out of the agent's context). Limit
+// rather than returning everything, since dumping all items would defeat the
+// gateway's whole point (keeping them out of the agent's context). Limit
 // defaults to DefaultSearchLimit when <= 0 and may
 // not exceed MaxSearchLimit (exceeding it is an error, not a silent clamp). When
-// ServerFilter is non-empty, results are limited to that server.
+// serverFilter is non-empty, results are limited to that server; when kindFilter
+// is non-empty, to that kind (see ParseKind).
 //
-// Ranking is breadth-first: tools are sorted by the number of distinct query
+// Ranking is breadth-first: items are sorted by the number of distinct query
 // terms they match (coverage of the caller's intent), then by a field-weighted
 // score (name 6 > description 3 > schema 1) as a tiebreak, then by name for
-// stability. Matching considers name + description + serialized input schema so
-// capabilities buried in parameter schemas are still found; the schema itself is
-// not returned (see ToolRef).
-func (manager *Manager) Search(ctx context.Context, queries []string, serverFilter string, limit int) ([]ToolRef, error) {
+// stability. Matching considers name (plus title) + description + serialized
+// input schema or prompt arguments so capabilities buried in parameter schemas
+// are still found; the schema itself is not returned (see Ref).
+func (manager *Manager) Search(ctx context.Context, queries []string, serverFilter, kindFilter string, limit int) ([]Ref, error) {
 	terms := normalizeTerms(queries)
 	if len(terms) == 0 {
 		return nil, fmt.Errorf("search requires at least one non-blank query term")
@@ -183,8 +193,16 @@ func (manager *Manager) Search(ctx context.Context, queries []string, serverFilt
 		return nil, fmt.Errorf("limit %d exceeds the maximum of %d", limit, MaxSearchLimit)
 	}
 
+	var kind Kind
+	if kindFilter != "" {
+		var err error
+		if kind, err = ParseKind(kindFilter); err != nil {
+			return nil, err
+		}
+	}
+
 	// Iterate config, not sessions: sessions omits not-yet-connected lazy servers.
-	var scored []toolScore
+	var scored []itemScore
 	for name, server := range manager.config.Servers {
 		if !server.isEnabled() || (serverFilter != "" && name != serverFilter) {
 			continue
@@ -195,7 +213,7 @@ func (manager *Manager) Search(ctx context.Context, queries []string, serverFilt
 			return nil, fmt.Errorf("error connecting to %q: %w", name, err)
 		}
 
-		scored = append(scored, scoreTools(name, down.tools, terms)...)
+		scored = append(scored, scoreEntries(name, down.entries(), kind, terms)...)
 	}
 
 	sortByRelevance(scored)
@@ -204,7 +222,7 @@ func (manager *Manager) Search(ctx context.Context, queries []string, serverFilt
 		scored = scored[:limit]
 	}
 
-	out := make([]ToolRef, len(scored))
+	out := make([]Ref, len(scored))
 	for i, s := range scored {
 		out[i] = s.Ref
 	}
@@ -222,26 +240,31 @@ func normalizeTerms(queries []string) []string {
 	return terms
 }
 
-// scoreTools scores every tool of one server against the (already normalized)
-// terms and returns only those matching at least one term.
-func scoreTools(server string, tools []*mcp.Tool, terms []string) []toolScore {
-	var out []toolScore
-	for _, tool := range tools {
-		if s, ok := scoreTool(server, tool, terms); ok {
+// scoreEntries scores every entry of one server against the (already
+// normalized) terms and returns only those matching at least one term. An empty
+// kind matches every kind.
+func scoreEntries(server string, entries []entry, kind Kind, terms []string) []itemScore {
+	var out []itemScore
+	for _, e := range entries {
+		if kind != "" && e.kind != kind {
+			continue
+		}
+		if s, ok := scoreEntry(server, e, terms); ok {
 			out = append(out, s)
 		}
 	}
 	return out
 }
 
-// scoreTool computes the relevance of one tool against the terms. It matches
-// each term independently against three fields — name, description, and the
-// serialized input schema — and awards field weights (binary per field). It
-// returns the ToolRef plus the ranking keys, and Ok=false if nothing matched.
-func scoreTool(server string, tool *mcp.Tool, terms []string) (toolScore, bool) {
-	name := strings.ToLower(tool.Name)
-	desc := strings.ToLower(tool.Description)
-	schema := strings.ToLower(serializeSchema(tool))
+// scoreEntry computes the relevance of one entry against the terms. It matches
+// each term independently against three fields — name (id plus title),
+// description, and the serialized input schema — and awards field weights
+// (binary per field). It returns the Ref plus the ranking keys, and ok=false if
+// nothing matched.
+func scoreEntry(server string, e entry, terms []string) (itemScore, bool) {
+	name := strings.ToLower(e.id + " " + e.label)
+	desc := strings.ToLower(e.desc)
+	schema := strings.ToLower(e.schema)
 
 	var matched []string
 	score := 0
@@ -272,7 +295,7 @@ func scoreTool(server string, tool *mcp.Tool, terms []string) (toolScore, bool) 
 	}
 
 	if len(matched) == 0 {
-		return toolScore{}, false
+		return itemScore{}, false
 	}
 
 	// Field labels in fixed name→description→schema order.
@@ -287,11 +310,13 @@ func scoreTool(server string, tool *mcp.Tool, terms []string) (toolScore, bool) 
 		fields = append(fields, "input schema")
 	}
 
-	return toolScore{
-		Ref: ToolRef{
+	return itemScore{
+		Ref: Ref{
 			Server:        server,
-			Name:          tool.Name,
-			Description:   tool.Description,
+			Kind:          e.kind,
+			Name:          e.id,
+			Title:         e.label,
+			Description:   e.desc,
 			Matched:       matched,
 			MatchedFields: fields,
 		},
@@ -300,21 +325,9 @@ func scoreTool(server string, tool *mcp.Tool, terms []string) (toolScore, bool) 
 	}, true
 }
 
-// serializeSchema renders a tool's input schema to a string for matching, so
-// capabilities documented in parameter descriptions are searchable.
-func serializeSchema(tool *mcp.Tool) string {
-	if tool.InputSchema == nil {
-		return ""
-	}
-	if raw, err := json.Marshal(tool.InputSchema); err == nil {
-		return string(raw)
-	}
-	return ""
-}
-
 // sortByRelevance orders results breadth-first: more distinct terms matched
 // first, then higher field-weighted score, then name for a stable order.
-func sortByRelevance(scored []toolScore) {
+func sortByRelevance(scored []itemScore) {
 	sort.SliceStable(scored, func(i, j int) bool {
 		a, b := scored[i], scored[j]
 		if a.TermsMatched != b.TermsMatched {
@@ -327,20 +340,20 @@ func sortByRelevance(scored []toolScore) {
 	})
 }
 
-// Describe returns the full input schema of one tool on one server.
-func (manager *Manager) Describe(_ context.Context, server, tool string) (any, error) {
+// Describe returns the full definition of one item on one server: a tool's
+// input schema, or the resource, template or prompt itself. Kind is required so
+// that items sharing a name are never confused.
+func (manager *Manager) Describe(_ context.Context, server string, kind Kind, id string) (any, error) {
 	down, err := manager.ensure(server)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, t := range down.tools {
-		if t.Name == tool {
-			return t.InputSchema, nil
-		}
+	if def, ok := down.lookup(kind, id); ok {
+		return def, nil
 	}
 
-	return nil, fmt.Errorf("tool %q not found on server %q", tool, server)
+	return nil, fmt.Errorf("%s %q not found on server %q", kind, id, server)
 }
 
 // Call invokes a downstream tool and returns its raw result. The request ctx
@@ -356,6 +369,27 @@ func (manager *Manager) Call(ctx context.Context, server, tool string, args any)
 		Name:      tool,
 		Arguments: args,
 	})
+}
+
+// ReadResource reads a downstream resource by URI. Templates are expanded by
+// the caller; the downstream server validates the resulting URI.
+func (manager *Manager) ReadResource(ctx context.Context, server, uri string) (*mcp.ReadResourceResult, error) {
+	down, err := manager.ensure(server)
+	if err != nil {
+		return nil, err
+	}
+
+	return down.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+}
+
+// GetPrompt renders a downstream prompt with the given arguments.
+func (manager *Manager) GetPrompt(ctx context.Context, server, name string, args map[string]string) (*mcp.GetPromptResult, error) {
+	down, err := manager.ensure(server)
+	if err != nil {
+		return nil, err
+	}
+
+	return down.session.GetPrompt(ctx, &mcp.GetPromptParams{Name: name, Arguments: args})
 }
 
 // livenessTimeout bounds the readiness ping ensure sends before reusing a
@@ -436,7 +470,8 @@ var sessionAlive = func(down *Downstream) bool {
 	return down.session.Ping(ctx, nil) == nil
 }
 
-// connect performs the MCP handshake and lists tools over the server's
+// connect performs the MCP handshake and lists tools, resources, templates and
+// prompts over the server's
 // transport: a spawned stdio subprocess for local servers, or streamable HTTP
 // for remote (URL) servers. It is a var so tests can stub it without spawning
 // real subprocesses. The handshake is bounded by srv.Timeout; the subprocess
@@ -457,17 +492,40 @@ var connect = func(name string, srv ServerConfig) (*Downstream, error) {
 		return nil, fmt.Errorf("connecting to %q: %w", name, err)
 	}
 
-	listed, err := session.ListTools(connectCtx, nil)
+	down, err := load(connectCtx, name, session)
 	if err != nil {
 		_ = session.Close()
+		return nil, err
+	}
+
+	return down, nil
+}
+
+// load lists what a connected server exposes. Tools are always listed.
+// Resources, templates and prompts are optional: they are listed only when the
+// server advertises them, and a listing failure is logged instead of failing the
+// connection.
+func load(ctx context.Context, name string, session *mcp.ClientSession) (*Downstream, error) {
+	tools, err := collect(session.Tools(ctx, nil))
+	if err != nil {
 		return nil, fmt.Errorf("listing tools for %q: %w", name, err)
 	}
 
-	return &Downstream{
-		name:    name,
-		session: session,
-		tools:   listed.Tools,
-	}, nil
+	down := &Downstream{name: name, session: session, tools: tools}
+
+	var caps mcp.ServerCapabilities
+	if init := session.InitializeResult(); init != nil && init.Capabilities != nil {
+		caps = *init.Capabilities
+	}
+	if caps.Resources != nil {
+		down.resources = collectOptional(name, "resources", session.Resources(ctx, nil))
+		down.templates = collectOptional(name, "resource templates", session.ResourceTemplates(ctx, nil))
+	}
+	if caps.Prompts != nil {
+		down.prompts = collectOptional(name, "prompts", session.Prompts(ctx, nil))
+	}
+
+	return down, nil
 }
 
 // transportFor builds the MCP transport for a server spec: a CommandTransport

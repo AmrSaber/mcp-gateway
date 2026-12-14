@@ -1,23 +1,27 @@
 # mcp-gateway
 
-mcp-gateway is a single MCP server that fronts many others. It keeps their tool schemas out of the agent's context: instead of dozens of tools costing 50–70k tokens up front, the agent sees a few small meta-tools and pulls in only the schemas it actually needs, on demand. Add as many servers as you like — the context cost stays flat.
+mcp-gateway is a single MCP server that fronts many others. It keeps their tool schemas out of the agent's context: instead of dozens of tools costing 50–70k tokens up front, the agent sees a few small meta-tools and pulls in only the definitions it actually needs, on demand. Add as many servers as you like — the context cost stays flat.
 
 Normally every MCP server an agent connects to injects all of its tool schemas at startup, and most are irrelevant to any given session — so the more servers you add, the more context you burn, and useful servers go unconnected just to keep things lean. The gateway removes that trade-off.
 
 ## How it works
 
-mcp-gateway runs as a single MCP server (the proxy) in front of all the others. The agent sees only these meta-tools instead of the dozens the fronted servers actually expose:
+mcp-gateway runs as a single MCP server (the proxy) in front of all the others. The agent sees only these meta-tools instead of the dozens of tools, resources and prompts the fronted servers actually expose:
 
 - `mcp_servers()` — list the fronted servers, one `name: description` per line. The starting point for discovery. The opencode plugin injects this same list every turn, so opencode agents rarely need it; other agents call it to learn what exists.
-- `mcp_search({ query, server?, limit? })` — find tools by keyword. `query` is a required, non-empty list of keywords; a tool matches if any term appears in its name, description, or input schema (case-insensitive). Results are ranked **breadth-first**: by how many distinct keywords match, then by where they matched (name > description > schema). Capped at 5 by default; `limit` may be raised up to 25. Returns `{ server, name, description, matched, matchedFields }` — the input schema is **not** included (see `mcp_describe`).
-- `mcp_describe({ server, tool })` — full input schema for one tool. Needed when a hit's `matchedFields` includes `"input schema"`: mega-tools bury real capabilities (routes, options) in parameter descriptions, which search matches on but does not return.
+- `mcp_search({ query, server?, kind?, limit? })` — find items by keyword. Searches **tools, resources, resource templates and prompts**; `kind` (`tool`, `resource`, `template` or `prompt`) restricts it to one, and the default is all. `query` is a required, non-empty list of keywords; an item matches if any term appears in its name, description, or input schema (prompt arguments count as schema), case-insensitive. Results are ranked **breadth-first**: by how many distinct keywords match, then by where they matched (name > description > schema). Capped at 15 by default; `limit` may be raised up to 50. Returns `{ server, kind, name, title?, description, matched, matchedFields }` — `name` is the tool or prompt name, the resource URI, or the URI template. The schema is **not** included (see `mcp_describe`).
+- `mcp_describe({ server, kind, name })` — full definition of one item: a tool's input schema, a prompt's arguments, or a resource's or template's details. `kind` is required, because a tool and a prompt can share a name. Needed when a hit's `matchedFields` includes `"input schema"`: mega-tools bury real capabilities (routes, options) in parameter descriptions, which search matches on but does not return.
 - `mcp_call({ server, tool, args })` — invoke a tool, returns its result.
+- `mcp_read({ server, uri })` — read a resource, or a resource template with its placeholders filled in. Text comes back as text, images and audio natively, other binary data as an embedded resource.
+- `mcp_prompt({ server, name, args? })` — render a prompt. Returns its messages, each preceded by a `[role]` line, because a tool result has no roles. `args` are string values.
 
-A typical flow is `search` → `call`. Insert a `describe` step when a search hit's `matchedFields` includes `"input schema"` — that signals the capability you matched is buried in a parameter description, which search doesn't return, so you fetch the full schema before calling. Most tasks skip `describe`.
+A typical flow is `search` → `call` / `read` / `prompt`. Insert a `describe` step when a search hit's `matchedFields` includes `"input schema"` — that signals the capability you matched is buried in a parameter description, which search doesn't return, so you fetch the full schema before acting. Most tasks skip `describe`.
+
+Resources, templates and prompts are listed only from servers that advertise those capabilities. A server that fails to list them still connects, with its tools.
 
 The proxy spawns each fronted server as a persistent subprocess (or connects to a remote one) and proxies calls over its transport, so in-memory server state survives across calls within a session. Eager servers connect in the background at launch, so the gateway answers immediately instead of waiting on every downstream handshake.
 
-A companion opencode plugin injects the list of fronted servers (name + description) into context each turn, so the agent knows what exists without paying for the full tool schemas. It does **not** inject the tools themselves.
+A companion opencode plugin injects the list of fronted servers (name + description) into context each turn, so the agent knows what exists without paying for the full tool schemas. It does **not** inject the tools, resources or prompts themselves.
 
 ## Install
 
@@ -144,4 +148,4 @@ Add the proxy to `opencode.json` and remove the now-fronted servers from its `mc
 }
 ```
 
-`codemode: false` preserves direct `mcp_search`, `mcp_describe`, and `mcp_call` tools. Then run `mcp-gateway agent setup opencode` to install the injection plugin.
+`codemode: false` preserves the direct `mcp_*` meta-tools. Then run `mcp-gateway agent setup opencode` to install the injection plugin.
