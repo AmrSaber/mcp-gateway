@@ -2,7 +2,10 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -253,5 +256,28 @@ func TestEnsureReconnectsDeadSession(t *testing.T) {
 	}
 	if first == second {
 		t.Fatal("expected a fresh downstream after reconnecting a dead session")
+	}
+}
+
+func TestServersSortedByName(t *testing.T) {
+	cfg := &Config{Servers: map[string]ServerConfig{}}
+	for i := range 50 {
+		cfg.Servers[fmt.Sprintf("server-%02d", i)] = ServerConfig{Description: "d"}
+	}
+
+	mgr := NewManager(cfg)
+	first := mgr.Servers()
+	if len(first) != 50 {
+		t.Fatalf("got %d servers, want 50", len(first))
+	}
+
+	if !slices.IsSortedFunc(first, func(a, b ServerInfo) int { return strings.Compare(a.Name, b.Name) }) {
+		t.Errorf("servers not sorted by name: %v", first)
+	}
+
+	for range 20 {
+		if !slices.Equal(first, mgr.Servers()) {
+			t.Fatal("Servers() order changed between calls")
+		}
 	}
 }

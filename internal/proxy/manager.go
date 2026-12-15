@@ -180,10 +180,12 @@ func (manager *Manager) Close() {
 }
 
 // Servers returns the enabled servers' name + description, for `servers list`
-// and plugin injection. Independent of connection state.
+// and plugin injection. Independent of connection state. Sorted by name: the
+// list lands in the model prompt, and a stable order keeps the prompt cache valid.
 func (manager *Manager) Servers() []ServerInfo {
 	var out []ServerInfo
-	for name, srv := range manager.config.Servers {
+	for _, name := range slices.Sorted(maps.Keys(manager.config.Servers)) {
+		srv := manager.config.Servers[name]
 		if !srv.isEnabled() {
 			continue
 		}
@@ -258,7 +260,8 @@ func (manager *Manager) Search(ctx context.Context, queries []string, serverFilt
 
 	// Iterate config, not sessions: sessions omits not-yet-connected lazy servers.
 	var scored []itemScore
-	for name, server := range manager.config.Servers {
+	for _, name := range slices.Sorted(maps.Keys(manager.config.Servers)) {
+		server := manager.config.Servers[name]
 		if !server.isEnabled() || (serverFilter != "" && name != serverFilter) {
 			continue
 		}
