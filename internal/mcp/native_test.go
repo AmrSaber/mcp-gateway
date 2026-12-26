@@ -206,18 +206,23 @@ func TestNativeSubscriptionAndListRefresh(t *testing.T) {
 		t.Fatalf("subscribe: %v", err)
 	}
 
-	// The fixture notifies file:///a and adds a prompt.
-	if _, err := h.session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_call", Arguments: map[string]any{"server": "fx", "tool": "poke"}}); err != nil {
-		t.Fatalf("poke: %v", err)
-	}
-
-	select {
-	case got := <-h.updates:
-		if got != gatewayURI {
-			t.Errorf("update URI = %q, want %q", got, gatewayURI)
+	// The fixture notifies file:///a and adds a prompt. Under 2026-07-28,
+	// Subscribe returns before the gateway has subscribed downstream, so poke
+	// until an update arrives.
+	var got string
+	eventually(t, "a resource update", func() bool {
+		if _, err := h.session.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_call", Arguments: map[string]any{"server": "fx", "tool": "poke"}}); err != nil {
+			t.Fatalf("poke: %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no resource update reached the host")
+		select {
+		case got = <-h.updates:
+			return true
+		case <-time.After(200 * time.Millisecond):
+			return false
+		}
+	})
+	if got != gatewayURI {
+		t.Errorf("update URI = %q, want %q", got, gatewayURI)
 	}
 
 	eventually(t, "refreshed prompt list", func() bool { return slices.Contains(h.promptNames(t), "fx__extra") })
