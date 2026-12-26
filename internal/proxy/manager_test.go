@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -280,4 +281,42 @@ func TestServersSortedByName(t *testing.T) {
 			t.Fatal("Servers() order changed between calls")
 		}
 	}
+}
+
+func TestEnabledConditionIsNotCached(t *testing.T) {
+	orig := connect
+	t.Cleanup(func() { connect = orig })
+	connect = func(name string, _ ServerConfig, _ connHooks) (*Downstream, error) {
+		return &Downstream{name: name}, nil
+	}
+
+	flag := filepath.Join(t.TempDir(), "on")
+	manager := NewManager(&Config{Servers: map[string]ServerConfig{
+		"a": {Description: "d", Spawn: spawnEager, Enabled: "{cmd:test -f '" + flag + "'}"},
+	}})
+
+	check := func(want bool) {
+		t.Helper()
+		if err := manager.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got := len(manager.Servers()) == 1; got != want {
+			t.Errorf("listed = %v, want %v", got, want)
+		}
+		if _, err := manager.Search(context.Background(), []string{"x"}, "", "", 0); err != nil {
+			t.Errorf("Search: %v", err)
+		}
+		if _, err := manager.Instructions("a"); (err == nil) != want {
+			t.Errorf("Instructions error = %v, want enabled %v", err, want)
+		}
+	}
+
+	check(false)
+	writeFile(t, flag, "")
+	check(true)
+	// Already connected: turning it off must still block use.
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }

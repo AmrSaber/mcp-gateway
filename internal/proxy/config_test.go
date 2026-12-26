@@ -41,17 +41,48 @@ func TestDurationOrDefault(t *testing.T) {
 }
 
 func TestServerConfigIsEnabled(t *testing.T) {
-	true := true
-	false := false
-
 	if !(ServerConfig{}).isEnabled() {
 		t.Error("omitted enabled should default to true")
 	}
-	if !(ServerConfig{Enabled: &true}).isEnabled() {
+	if !(ServerConfig{Enabled: true}).isEnabled() {
 		t.Error("explicit true should be enabled")
 	}
-	if (ServerConfig{Enabled: &false}).isEnabled() {
+	if (ServerConfig{Enabled: false}).isEnabled() {
 		t.Error("explicit false should be disabled")
+	}
+}
+
+func TestLoadConfigEnabledConditions(t *testing.T) {
+	t.Setenv("GATEWAY_SET", "1")
+	t.Setenv("GATEWAY_EMPTY", "")
+
+	cases := []struct {
+		Name    string
+		Enabled string
+		Want    bool
+	}{
+		{"env set", `"{env:GATEWAY_SET}"`, true},
+		{"env empty", `"{env:GATEWAY_EMPTY}"`, false},
+		{"env unset", `"{env:GATEWAY_UNSET}"`, false},
+		{"cmd succeeds", `"{cmd:echo ignored}"`, true},
+		{"cmd fails", `"{cmd:echo ignored; exit 1}"`, false},
+		{"cmd with braces", `"{cmd:test -n \"${GATEWAY_SET}\"}"`, true},
+		{"cmd times out", `"{cmd:exec sleep 5}"`, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mcp-gateway.json")
+			writeFile(t, path, `{ "servers": { "a": { "description": "d", "timeout": "200ms", "enabled": `+c.Enabled+`, "server": { "command": ["echo"] } } } }`)
+
+			cfg, err := loadConfigFrom(path)
+			if err != nil {
+				t.Fatalf("loadConfigFrom: %v", err)
+			}
+			if got := cfg.Servers["a"].isEnabled(); got != c.Want {
+				t.Errorf("isEnabled = %v, want %v", got, c.Want)
+			}
+		})
 	}
 }
 
@@ -146,6 +177,11 @@ func TestLoadConfigValidation(t *testing.T) {
 		{"local with headers", `{ "servers": { "a": { "description": "d", "server": { "command": ["echo"], "headers": { "K": "V" } } } } }`},
 		{"local with oauth", `{ "servers": { "a": { "description": "d", "server": { "command": ["echo"], "oauth": { "clientId": "x", "clientSecret": "y" } } } } }`},
 		{"oauth missing secret", `{ "servers": { "a": { "description": "d", "server": { "url": "https://x", "oauth": { "clientId": "x" } } } } }`},
+		{"enabled number", `{ "servers": { "a": { "description": "d", "enabled": 1, "server": { "command": ["echo"] } } } }`},
+		{"enabled plain string", `{ "servers": { "a": { "description": "d", "enabled": "true", "server": { "command": ["echo"] } } } }`},
+		{"enabled unknown directive", `{ "servers": { "a": { "description": "d", "enabled": "{file:x}", "server": { "command": ["echo"] } } } }`},
+		{"enabled empty condition", `{ "servers": { "a": { "description": "d", "enabled": "{env:}", "server": { "command": ["echo"] } } } }`},
+		{"enabled two env directives", `{ "servers": { "a": { "description": "d", "enabled": "{env:A}{env:B}", "server": { "command": ["echo"] } } } }`},
 	}
 
 	for _, c := range cases {

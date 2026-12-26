@@ -108,8 +108,23 @@ Each server has operational **settings** at the top level and a nested **`server
 | `description` | yes | — | shown in `servers list`, plugin injection, and search |
 | `spawn` | no | `lazy` | `eager` (connect in the background at launch) or `lazy` (connect on first use). Either way the gateway starts serving immediately. |
 | `timeout` | no | `30s` | connect timeout: Go duration (`1h30m12s`) or a bare number of seconds |
-| `enabled` | no | `true` | `false` skips the server entirely |
+| `enabled` | no | `true` | `false` skips the server entirely. Also takes a condition (see [Conditional enabling](#conditional-enabling)) |
 | `server` | yes | — | the transport (see below) |
+
+### Conditional enabling
+
+Set `enabled` to a condition to decide at runtime whether to load a server:
+
+```jsonc
+"enabled": "{env:API_TOKEN}"         // enabled if API_TOKEN is set and not empty
+"enabled": "{cmd:command -v docker}" // enabled if the command exits with code 0
+```
+
+- The whole value must be a single condition.
+- `{cmd:...}` runs via `sh -c`, and its output is ignored. A command that runs longer than the server's `timeout` disables the server.
+- Conditions see the gateway's environment, not the server's `environment` map.
+- Results are never cached. A condition runs every time the gateway checks the server: on list, search and each use. The OpenCode plugin lists servers on every turn, so keep commands fast.
+- A connected server that becomes disabled stays running, but the gateway rejects calls to it. Its resources and prompts can still appear in the host's lists.
 
 ### Transport (`server`) — local
 

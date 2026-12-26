@@ -18,6 +18,9 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+// errDisabled marks a server whose enabled setting is currently off.
+var errDisabled = errors.New("server is disabled")
+
 // Manager owns the downstream MCP servers: it spawns their subprocesses,
 // connects over stdio, caches the sessions for the process lifetime, and holds
 // the collected tool list. All heavy lifting lives here; the cmd/ and mcp/
@@ -143,12 +146,12 @@ func (manager *Manager) Start() error {
 	var errs []error
 
 	for name, srv := range manager.config.Servers {
-		if !srv.isEnabled() || srv.Spawn != spawnEager {
+		if srv.Spawn != spawnEager {
 			continue
 		}
 
 		wg.Go(func() {
-			if _, err := manager.ensure(name); err != nil {
+			if _, err := manager.ensure(name); err != nil && !errors.Is(err, errDisabled) {
 				errsLock.Lock()
 				errs = append(errs, fmt.Errorf("connecting %q: %w", name, err))
 				errsLock.Unlock()
@@ -261,12 +264,14 @@ func (manager *Manager) Search(ctx context.Context, queries []string, serverFilt
 	// Iterate config, not sessions: sessions omits not-yet-connected lazy servers.
 	var scored []itemScore
 	for _, name := range slices.Sorted(maps.Keys(manager.config.Servers)) {
-		server := manager.config.Servers[name]
-		if !server.isEnabled() || (serverFilter != "" && name != serverFilter) {
+		if serverFilter != "" && name != serverFilter {
 			continue
 		}
 
 		down, err := manager.ensure(name)
+		if errors.Is(err, errDisabled) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("error connecting to %q: %w", name, err)
 		}
@@ -430,8 +435,17 @@ func (manager *Manager) Call(ctx context.Context, server string, params *mcp.Cal
 // ensure returns a live connected downstream, connecting it on first use and
 // reconnecting it if the cached subprocess has died. Safe to call repeatedly and
 // concurrently; the connection is cached and concurrent callers for the same
-// server share a single connect via singleflight.
+// server share a single connect via singleflight. It fails with errDisabled when
+// the server is off, even if it is already connected.
 func (manager *Manager) ensure(name string) (*Downstream, error) {
+	srv, known := manager.config.Servers[name]
+	if !known {
+		return nil, fmt.Errorf("unknown server %q", name)
+	}
+	if !srv.isEnabled() {
+		return nil, fmt.Errorf("server %q: %w", name, errDisabled)
+	}
+
 	manager.lock.RLock()
 	down, ok := manager.sessions[name]
 	manager.lock.RUnlock()
@@ -454,19 +468,10 @@ func (manager *Manager) ensure(name string) (*Downstream, error) {
 	res, err, _ := manager.connecting.Do(name, func() (any, error) {
 		// Re-check under lock: a prior singleflight winner may have populated it.
 		manager.lock.RLock()
-		if down, ok := manager.sessions[name]; ok {
-			manager.lock.RUnlock()
-			return down, nil
-		}
-
-		srv, ok := manager.config.Servers[name]
+		cached, ok := manager.sessions[name]
 		manager.lock.RUnlock()
-
-		if !ok {
-			return nil, fmt.Errorf("unknown server %q", name)
-		}
-		if !srv.isEnabled() {
-			return nil, fmt.Errorf("server %q is disabled", name)
+		if ok {
+			return cached, nil
 		}
 
 		down, err := connect(name, srv, manager.connHooks(name))

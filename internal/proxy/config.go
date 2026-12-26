@@ -1,12 +1,16 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tidwall/jsonc"
@@ -40,11 +44,12 @@ type Config struct {
 // defaults (see the field docs). Tool allow/deny scoping is intentionally NOT
 // modelled yet — it is documented as future work in the README.
 type ServerConfig struct {
-	Description string     `json:"description"`
-	Spawn       SpawnMode  `json:"spawn,omitempty"`
-	Timeout     Duration   `json:"timeout,omitempty"`
-	Enabled     *bool      `json:"enabled,omitempty"`
-	Server      ServerSpec `json:"server"`
+	Description string    `json:"description"`
+	Spawn       SpawnMode `json:"spawn,omitempty"`
+	Timeout     Duration  `json:"timeout,omitempty"`
+	// Enabled is a bool, or a "{env:NAME}" / "{cmd:...}" condition.
+	Enabled any        `json:"enabled,omitempty"`
+	Server  ServerSpec `json:"server"`
 }
 
 // ServerSpec is the transport for a fronted server. The transport kind is
@@ -83,10 +88,49 @@ type OAuthConfig struct {
 	ClientSecret string `json:"clientSecret"`
 }
 
-// isEnabled reports whether the server should be loaded. Enabled defaults to
-// true when omitted; only an explicit false skips the server.
+// isEnabled reports whether the server should be used right now. Enabled
+// defaults to true when omitted. A condition is evaluated on every call, never
+// cached. It reads the process environment only: server.environment may run
+// secret commands, which a disabled server must not trigger.
 func (config ServerConfig) isEnabled() bool {
-	return config.Enabled == nil || *config.Enabled
+	switch value := config.Enabled.(type) {
+	case nil:
+		return true
+	case bool:
+		return value
+	}
+
+	kind, body, ok := parseCondition(config.Enabled)
+	switch {
+	case !ok:
+		return false
+	case kind == "env":
+		return os.Getenv(body) != ""
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), config.Timeout.orDefault())
+	defer cancel()
+
+	// Nil stdio is the null device, so the command can't touch the MCP stream.
+	err := exec.CommandContext(ctx, "sh", "-c", body).Run()
+	if ctx.Err() != nil {
+		log.Printf("enabled condition {cmd:%s} timed out, server is disabled", body)
+	}
+	return err == nil
+}
+
+// parseCondition splits an enabled condition into its kind ("env" or "cmd") and
+// body. Ok is false when value is not a single well-formed condition.
+func parseCondition(value any) (kind, body string, ok bool) {
+	str, _ := value.(string)
+	str, opened := strings.CutPrefix(str, "{")
+	str, closed := strings.CutSuffix(str, "}")
+	kind, body, _ = strings.Cut(str, ":")
+	kind, body = strings.TrimSpace(kind), strings.TrimSpace(body)
+
+	ok = opened && closed && body != "" &&
+		(kind == "cmd" || (kind == "env" && !strings.ContainsAny(body, "{}")))
+	return kind, body, ok
 }
 
 // validate enforces the config invariants: a description, and exactly one
@@ -95,6 +139,14 @@ func (config ServerConfig) isEnabled() bool {
 func (config ServerConfig) validate() error {
 	if config.Description == "" {
 		return fmt.Errorf("description is required")
+	}
+
+	switch config.Enabled.(type) {
+	case nil, bool:
+	default:
+		if _, _, ok := parseCondition(config.Enabled); !ok {
+			return fmt.Errorf(`enabled must be true, false, "{env:NAME}" or "{cmd:...}", got %#v`, config.Enabled)
+		}
 	}
 
 	spec := config.Server
